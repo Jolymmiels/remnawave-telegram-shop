@@ -21,7 +21,7 @@ import (
 type Client struct {
 	paymentService     *payment.PaymentService
 	customerRepository *database.CustomerRepository
-	apiKey             func() string
+	getAPIKey          func() string
 }
 
 const (
@@ -34,7 +34,7 @@ func NewClient(paymentService *payment.PaymentService, customerRepository *datab
 	return &Client{
 		paymentService:     paymentService,
 		customerRepository: customerRepository,
-		apiKey:             config.GetTributeAPIKey,
+		getAPIKey:          config.GetTributeAPIKey,
 	}
 }
 
@@ -56,7 +56,7 @@ func (c *Client) WebHookHandler() http.Handler {
 			return
 		}
 
-		getSecret := c.apiKey
+		getSecret := c.getAPIKey
 		if getSecret == nil {
 			getSecret = config.GetTributeAPIKey
 		}

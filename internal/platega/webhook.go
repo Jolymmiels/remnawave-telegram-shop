@@ -2,6 +2,7 @@ package platega
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -54,8 +55,8 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	merchantID := r.Header.Get("X-MerchantId")
 	secretHeader := r.Header.Get("X-Secret")
-	merchantMatch := subtle.ConstantTimeCompare([]byte(merchantID), []byte(h.expectedMerchantID))
-	secretMatch := subtle.ConstantTimeCompare([]byte(secretHeader), []byte(h.expectedSecret))
+	merchantMatch := constantTimeEqual(merchantID, h.expectedMerchantID)
+	secretMatch := constantTimeEqual(secretHeader, h.expectedSecret)
 	if (merchantMatch & secretMatch) != 1 {
 		slog.Warn("platega webhook: invalid credentials", "merchant_id_match", merchantMatch == 1)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -131,6 +132,12 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+func constantTimeEqual(a, b string) int {
+	aHash := sha256.Sum256([]byte(a))
+	bHash := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(aHash[:], bHash[:])
 }
 
 func parsePurchaseID(payload string) (int64, bool) {

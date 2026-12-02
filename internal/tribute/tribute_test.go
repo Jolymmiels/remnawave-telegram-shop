@@ -33,7 +33,7 @@ func TestWebhookBadSignatureDoesNotLogExpectedHMAC(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&slogBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(origSlog) })
 
-	client := &Client{apiKey: func() string { return secret }}
+	client := &Client{getAPIKey: func() string { return secret }}
 	req := httptest.NewRequest(http.MethodPost, "/webhook/tribute", bytes.NewReader(body))
 	req.Header.Set("trbt-signature", "0000000000000000000000000000000000000000000000000000000000000000")
 	req.Header.Set("X-Request-Id", "req-tribute-42")
@@ -61,7 +61,7 @@ func TestWebhookRejectsMissingSignatureAndMissingKey(t *testing.T) {
 	body := []byte(`{"name":""}`)
 
 	t.Run("missing signature", func(t *testing.T) {
-		client := &Client{apiKey: func() string { return "secret" }}
+		client := &Client{getAPIKey: func() string { return "secret" }}
 		req := httptest.NewRequest(http.MethodPost, "/webhook/tribute", bytes.NewReader(body))
 		rec := httptest.NewRecorder()
 		client.WebHookHandler().ServeHTTP(rec, req)
@@ -71,7 +71,7 @@ func TestWebhookRejectsMissingSignatureAndMissingKey(t *testing.T) {
 	})
 
 	t.Run("missing api key", func(t *testing.T) {
-		client := &Client{apiKey: func() string { return "" }}
+		client := &Client{getAPIKey: func() string { return "" }}
 		req := httptest.NewRequest(http.MethodPost, "/webhook/tribute", bytes.NewReader(body))
 		req.Header.Set("trbt-signature", computeHMAC("", body))
 		rec := httptest.NewRecorder()
@@ -86,7 +86,7 @@ func TestWebhookAcceptsValidSignatureForTestHook(t *testing.T) {
 	const secret = "tribute-super-secret-key"
 	body := []byte(`{"name":""}`)
 
-	client := &Client{apiKey: func() string { return secret }}
+	client := &Client{getAPIKey: func() string { return secret }}
 	req := httptest.NewRequest(http.MethodPost, "/webhook/tribute", bytes.NewReader(body))
 	req.Header.Set("trbt-signature", computeHMAC(secret, body))
 	rec := httptest.NewRecorder()

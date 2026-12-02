@@ -112,13 +112,17 @@ func (c *Client) GetPublicKey(ctx context.Context) (string, error) {
 
 // GetTransaction fetches the authoritative transaction record from WATA's API.
 func (c *Client) GetTransaction(ctx context.Context, id string) (*Transaction, error) {
-	if strings.TrimSpace(id) == "" {
-		return nil, fmt.Errorf("get transaction failed: empty transaction id")
+	id = strings.TrimSpace(id)
+	if id == "" || id == "." || id == ".." {
+		return nil, fmt.Errorf("get transaction failed: invalid transaction id")
 	}
 	var resp Transaction
 	err := c.doRequest(ctx, http.MethodGet, "/transactions/"+url.PathEscape(id), nil, &resp)
 	if err != nil {
 		return nil, fmt.Errorf("get transaction failed: %w", err)
+	}
+	if resp.ID == "" || resp.Status == "" || resp.Kind == "" {
+		return nil, fmt.Errorf("get transaction failed: incomplete response (id=%q, kind=%q, status=%q)", resp.ID, resp.Kind, resp.Status)
 	}
 	return &resp, nil
 }

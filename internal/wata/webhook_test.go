@@ -232,25 +232,29 @@ func TestWebhookRejectsMismatchedOrUnpaidAPITransaction(t *testing.T) {
 }
 
 func TestWebhookIgnoresMissingTransactionIDWithoutAPICall(t *testing.T) {
-	ks := newKeyServer(t)
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(paidWebhook), &payload); err != nil {
-		t.Fatal(err)
-	}
-	payload["transactionId"] = ""
-	body, _ := json.Marshal(payload)
+	for _, badID := range []string{"", "   ", ".", ".."} {
+		t.Run("id="+badID, func(t *testing.T) {
+			ks := newKeyServer(t)
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(paidWebhook), &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload["transactionId"] = badID
+			body, _ := json.Marshal(payload)
 
-	processor := &fakeProcessor{}
-	handler := NewWebhookHandler(NewClient(ks.server.URL, "wata-token"), fakePurchases{42: pendingWataPurchase()}, processor)
+			processor := &fakeProcessor{}
+			handler := NewWebhookHandler(NewClient(ks.server.URL, "wata-token"), fakePurchases{42: pendingWataPurchase()}, processor)
 
-	if code := serve(handler, body, sign(t, ks.key.Load(), body)); code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", code)
-	}
-	if ks.txFetches.Load() != 0 {
-		t.Fatalf("expected 0 API calls when transactionId is missing, got %d", ks.txFetches.Load())
-	}
-	if len(processor.processed) != 0 {
-		t.Fatalf("expected no processing, got %v", processor.processed)
+			if code := serve(handler, body, sign(t, ks.key.Load(), body)); code != http.StatusOK {
+				t.Fatalf("expected 200, got %d", code)
+			}
+			if ks.txFetches.Load() != 0 {
+				t.Fatalf("expected 0 API calls when transactionId is invalid (%q), got %d", badID, ks.txFetches.Load())
+			}
+			if len(processor.processed) != 0 {
+				t.Fatalf("expected no processing, got %v", processor.processed)
+			}
+		})
 	}
 }
 
@@ -261,6 +265,12 @@ func TestWebhookFailsClosedOnVerificationAPIFailure(t *testing.T) {
 		},
 		"api 404": func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "not found", http.StatusNotFound)
+		},
+		"empty 200 body": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		},
+		"incomplete json": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{}`))
 		},
 		"invalid json": func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte("{not-json"))

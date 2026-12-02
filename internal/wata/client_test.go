@@ -99,16 +99,31 @@ func TestGetTransactionSendsDocumentedRequest(t *testing.T) {
 
 func TestGetTransactionRejectsEmptyIDAndReturnsAPIError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(`{"error":{"code":"NotFound","message":"Transaction not found"}}`))
+		switch r.URL.Path {
+		case "/transactions/empty-body":
+			w.WriteHeader(http.StatusOK)
+		case "/transactions/incomplete":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"NotFound","message":"Transaction not found"}}`))
+		}
 	}))
 	defer server.Close()
 
 	client := NewClient(server.URL, "token")
-	if _, err := client.GetTransaction(context.Background(), "   "); err == nil {
-		t.Fatal("expected error for empty transaction id")
+	for _, badID := range []string{"", "   ", ".", ".."} {
+		if _, err := client.GetTransaction(context.Background(), badID); err == nil {
+			t.Fatalf("expected error for invalid transaction id %q", badID)
+		}
 	}
 	if _, err := client.GetTransaction(context.Background(), "missing-id"); err == nil {
 		t.Fatal("expected error for 404 response")
+	}
+	if _, err := client.GetTransaction(context.Background(), "empty-body"); err == nil {
+		t.Fatal("expected error for empty 200 response")
+	}
+	if _, err := client.GetTransaction(context.Background(), "incomplete"); err == nil {
+		t.Fatal("expected error for incomplete 200 JSON response")
 	}
 }
