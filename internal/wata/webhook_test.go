@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,30 +45,63 @@ func (p *fakeProcessor) ProcessPurchaseById(_ context.Context, purchaseId int64)
 	return p.err
 }
 
+const (
+	paidTxID      = "3a16a4f0-27b0-09d1-16da-ba8d5c63eae3"
+	paidLinkID    = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+)
+
+func paidTransaction() Transaction {
+	linkID := paidLinkID
+	return Transaction{
+		ID:            paidTxID,
+		Type:          "SBP",
+		Kind:          KindPayment,
+		Amount:        99.00,
+		Currency:      "RUB",
+		Status:        StatusPaid,
+		OrderID:       "42",
+		PaymentLinkID: &linkID,
+	}
+}
+
 type keyServer struct {
-	server  *httptest.Server
-	key     atomic.Pointer[rsa.PrivateKey]
-	fetches atomic.Int32
+	server    *httptest.Server
+	key       atomic.Pointer[rsa.PrivateKey]
+	fetches   atomic.Int32
+	txFetches atomic.Int32
+	txHandler atomic.Pointer[http.HandlerFunc]
 }
 
 func newKeyServer(t *testing.T) *keyServer {
 	t.Helper()
 	ks := &keyServer{}
 	ks.key.Store(newKey(t))
+	defaultTxHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(paidTransaction())
+	})
+	ks.txHandler.Store(&defaultTxHandler)
 	ks.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/public-key" {
+		switch {
+		case r.URL.Path == "/public-key":
+			ks.fetches.Add(1)
+			der, err := x509.MarshalPKIXPublicKey(&ks.key.Load().PublicKey)
+			if err != nil {
+				t.Errorf("marshal key: %v", err)
+			}
+			_ = json.NewEncoder(w).Encode(PublicKeyResponse{Value: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))})
+		case strings.HasPrefix(r.URL.Path, "/transactions/"):
+			ks.txFetches.Add(1)
+			(*ks.txHandler.Load())(w, r)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		ks.fetches.Add(1)
-		der, err := x509.MarshalPKIXPublicKey(&ks.key.Load().PublicKey)
-		if err != nil {
-			t.Errorf("marshal key: %v", err)
-		}
-		json.NewEncoder(w).Encode(PublicKeyResponse{Value: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))})
 	}))
 	t.Cleanup(ks.server.Close)
 	return ks
+}
+
+func (ks *keyServer) setTxHandler(fn http.HandlerFunc) {
+	ks.txHandler.Store(&fn)
 }
 
 func newKey(t *testing.T) *rsa.PrivateKey {
@@ -127,16 +161,147 @@ func serve(handler *WebhookHandler, body []byte, signature string) int {
 
 func TestWebhookProcessesSignedPaidPayment(t *testing.T) {
 	ks := newKeyServer(t)
+	var gotPath, gotAuth string
+	ks.setTxHandler(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(paidTransaction())
+	})
 	processor := &fakeProcessor{}
-	handler := NewWebhookHandler(NewClient(ks.server.URL, ""), fakePurchases{42: pendingWataPurchase()}, processor)
+	purchase := pendingWataPurchase()
+	linkID := paidLinkID
+	purchase.WataID = &linkID
+	handler := NewWebhookHandler(NewClient(ks.server.URL, "wata-token"), fakePurchases{42: purchase}, processor)
 
 	body := []byte(paidWebhook)
 	if code := serve(handler, body, sign(t, ks.key.Load(), body)); code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", code)
 	}
+	if ks.txFetches.Load() != 1 {
+		t.Fatalf("expected 1 WATA API verification call, got %d", ks.txFetches.Load())
+	}
+	if gotPath != "/transactions/"+paidTxID || gotAuth != "Bearer wata-token" {
+		t.Fatalf("unexpected verification request: path=%q auth=%q", gotPath, gotAuth)
+	}
 	if len(processor.processed) != 1 || processor.processed[0] != 42 {
 		t.Fatalf("expected purchase 42 processed once, got %v", processor.processed)
 	}
+}
+
+func TestWebhookRejectsMismatchedOrUnpaidAPITransaction(t *testing.T) {
+	otherLink := "00000000-0000-0000-0000-000000000001"
+	cases := map[string]func(*Transaction){
+		"unpaid pending":  func(tx *Transaction) { tx.Status = StatusPending },
+		"unpaid declined": func(tx *Transaction) { tx.Status = StatusDeclined },
+		"unpaid created":  func(tx *Transaction) { tx.Status = StatusCreated },
+		"refund kind":     func(tx *Transaction) { tx.Kind = KindRefund },
+		"wrong orderId":   func(tx *Transaction) { tx.OrderID = "999" },
+		"underpaid":       func(tx *Transaction) { tx.Amount = 1.00 },
+		"wrong currency":  func(tx *Transaction) { tx.Currency = "USD" },
+		"wrong tx id":     func(tx *Transaction) { tx.ID = "00000000-0000-0000-0000-000000000002" },
+		"wrong link id":   func(tx *Transaction) { tx.PaymentLinkID = &otherLink },
+	}
+
+	body := []byte(paidWebhook)
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			ks := newKeyServer(t)
+			ks.setTxHandler(func(w http.ResponseWriter, r *http.Request) {
+				tx := paidTransaction()
+				mutate(&tx)
+				_ = json.NewEncoder(w).Encode(tx)
+			})
+
+			purchase := pendingWataPurchase()
+			linkID := paidLinkID
+			purchase.WataID = &linkID
+			processor := &fakeProcessor{}
+			handler := NewWebhookHandler(NewClient(ks.server.URL, "wata-token"), fakePurchases{42: purchase}, processor)
+
+			if code := serve(handler, body, sign(t, ks.key.Load(), body)); code != http.StatusOK {
+				t.Fatalf("expected 200 so WATA stops retrying mismatched transaction, got %d", code)
+			}
+			if ks.txFetches.Load() != 1 {
+				t.Fatalf("expected 1 WATA API verification call, got %d", ks.txFetches.Load())
+			}
+			if len(processor.processed) != 0 {
+				t.Fatalf("mismatched/unpaid API transaction must not credit user, processed %v", processor.processed)
+			}
+		})
+	}
+}
+
+func TestWebhookIgnoresMissingTransactionIDWithoutAPICall(t *testing.T) {
+	ks := newKeyServer(t)
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(paidWebhook), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["transactionId"] = ""
+	body, _ := json.Marshal(payload)
+
+	processor := &fakeProcessor{}
+	handler := NewWebhookHandler(NewClient(ks.server.URL, "wata-token"), fakePurchases{42: pendingWataPurchase()}, processor)
+
+	if code := serve(handler, body, sign(t, ks.key.Load(), body)); code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if ks.txFetches.Load() != 0 {
+		t.Fatalf("expected 0 API calls when transactionId is missing, got %d", ks.txFetches.Load())
+	}
+	if len(processor.processed) != 0 {
+		t.Fatalf("expected no processing, got %v", processor.processed)
+	}
+}
+
+func TestWebhookFailsClosedOnVerificationAPIFailure(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"api 500": func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "upstream error", http.StatusInternalServerError)
+		},
+		"api 404": func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "not found", http.StatusNotFound)
+		},
+		"invalid json": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("{not-json"))
+		},
+	}
+
+	body := []byte(paidWebhook)
+	for name, txHandler := range cases {
+		t.Run(name, func(t *testing.T) {
+			ks := newKeyServer(t)
+			ks.setTxHandler(txHandler)
+			processor := &fakeProcessor{}
+			handler := NewWebhookHandler(NewClient(ks.server.URL, "wata-token"), fakePurchases{42: pendingWataPurchase()}, processor)
+
+			if code := serve(handler, body, sign(t, ks.key.Load(), body)); code != http.StatusInternalServerError {
+				t.Fatalf("expected 500 on verification API failure so WATA retries, got %d", code)
+			}
+			if len(processor.processed) != 0 {
+				t.Fatalf("API failure must not credit user, processed %v", processor.processed)
+			}
+		})
+	}
+
+	t.Run("network error", func(t *testing.T) {
+		ks := newKeyServer(t)
+		processor := &fakeProcessor{}
+		handler := NewWebhookHandler(NewClient(ks.server.URL, "wata-token"), fakePurchases{42: pendingWataPurchase()}, processor)
+
+		// Pre-populate cached public key so signature verification passes, then shut down server.
+		if _, err := handler.getPublicKey(context.Background(), false); err != nil {
+			t.Fatalf("preload public key: %v", err)
+		}
+		ks.server.Close()
+
+		if code := serve(handler, body, sign(t, ks.key.Load(), body)); code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on network error, got %d", code)
+		}
+		if len(processor.processed) != 0 {
+			t.Fatalf("network error must not credit user, processed %v", processor.processed)
+		}
+	})
 }
 
 func TestWebhookRejectsUnsignedOrForgedRequests(t *testing.T) {

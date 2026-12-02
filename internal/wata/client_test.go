@@ -71,3 +71,44 @@ func TestCreateLinkReturnsAPIError(t *testing.T) {
 		t.Fatal("expected error for 400 response")
 	}
 }
+
+func TestGetTransactionSendsDocumentedRequest(t *testing.T) {
+	var gotMethod, gotPath, gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		w.Write([]byte(`{"id":"3a16a4f0-27b0-09d1-16da-ba8d5c63eae3","type":"SBP","kind":"Payment","amount":99.00,"currency":"RUB","status":"Paid","orderId":"42","paymentLinkId":"3fa85f64-5717-4562-b3fc-2c963f66afa6"}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL+"/api/h2h/", "token")
+	tx, err := client.GetTransaction(context.Background(), "3a16a4f0-27b0-09d1-16da-ba8d5c63eae3")
+	if err != nil {
+		t.Fatalf("get transaction: %v", err)
+	}
+
+	if gotMethod != http.MethodGet || gotPath != "/api/h2h/transactions/3a16a4f0-27b0-09d1-16da-ba8d5c63eae3" {
+		t.Fatalf("expected GET /api/h2h/transactions/3a16a4f0-27b0-09d1-16da-ba8d5c63eae3, got %s %s", gotMethod, gotPath)
+	}
+	if gotAuth != "Bearer token" {
+		t.Fatalf("expected bearer auth, got %q", gotAuth)
+	}
+	if tx.Status != StatusPaid || tx.Kind != KindPayment || tx.OrderID != "42" || tx.Amount != 99 || tx.Currency != "RUB" {
+		t.Fatalf("unexpected transaction: %+v", tx)
+	}
+}
+
+func TestGetTransactionRejectsEmptyIDAndReturnsAPIError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`{"error":{"code":"NotFound","message":"Transaction not found"}}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "token")
+	if _, err := client.GetTransaction(context.Background(), "   "); err == nil {
+		t.Fatal("expected error for empty transaction id")
+	}
+	if _, err := client.GetTransaction(context.Background(), "missing-id"); err == nil {
+		t.Fatal("expected error for 404 response")
+	}
+}

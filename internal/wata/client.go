@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -107,4 +108,17 @@ func (c *Client) GetPublicKey(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("get public key failed: %w", err)
 	}
 	return resp.Value, nil
+}
+
+// GetTransaction fetches the authoritative transaction record from WATA's API.
+func (c *Client) GetTransaction(ctx context.Context, id string) (*Transaction, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, fmt.Errorf("get transaction failed: empty transaction id")
+	}
+	var resp Transaction
+	err := c.doRequest(ctx, http.MethodGet, "/transactions/"+url.PathEscape(id), nil, &resp)
+	if err != nil {
+		return nil, fmt.Errorf("get transaction failed: %w", err)
+	}
+	return &resp, nil
 }

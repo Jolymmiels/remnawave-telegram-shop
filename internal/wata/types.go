@@ -50,3 +50,15 @@ type WebhookPayload struct {
 	OrderID           string            `json:"orderId"`
 	PaymentLinkID     *string           `json:"paymentLinkId"`
 }
+
+// Transaction represents the response from GET /api/h2h/transactions/{id}.
+type Transaction struct {
+	ID            string            `json:"id"`
+	Type          string            `json:"type"`
+	Kind          TransactionKind   `json:"kind"`
+	Amount        float64           `json:"amount"`
+	Currency      string            `json:"currency"`
+	Status        TransactionStatus `json:"status"`
+	OrderID       string            `json:"orderId"`
+	PaymentLinkID *string           `json:"paymentLinkId"`
+}

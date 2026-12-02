@@ -133,6 +133,75 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.TrimSpace(payload.TransactionID) == "" {
+		slog.Warn("wata webhook: missing transactionId", "purchase_id", purchaseID)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Re-verify the payment status directly via WATA's HTTPS API rather than
+	// relying solely on the RSA-2048 webhook signature.
+	tx, err := h.client.GetTransaction(ctx, payload.TransactionID)
+	if err != nil {
+		slog.Error("wata webhook: verify transaction failed",
+			"purchase_id", purchaseID,
+			"transaction_id", payload.TransactionID,
+			"error", err,
+		)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if tx.ID != "" && !strings.EqualFold(tx.ID, payload.TransactionID) {
+		slog.Error("wata webhook: verified transaction id mismatch",
+			"purchase_id", purchaseID,
+			"transaction_id", payload.TransactionID,
+			"api_id", tx.ID,
+		)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if tx.Kind != KindPayment || tx.Status != StatusPaid {
+		slog.Warn("wata webhook: verified transaction is not a paid payment",
+			"purchase_id", purchaseID,
+			"transaction_id", payload.TransactionID,
+			"api_kind", tx.Kind,
+			"api_status", tx.Status,
+		)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if tx.OrderID != strconv.FormatInt(purchaseID, 10) {
+		slog.Error("wata webhook: verified transaction orderId mismatch",
+			"purchase_id", purchaseID,
+			"transaction_id", payload.TransactionID,
+			"api_order_id", tx.OrderID,
+		)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if purchase.WataID != nil && *purchase.WataID != "" &&
+		tx.PaymentLinkID != nil && *tx.PaymentLinkID != "" &&
+		!strings.EqualFold(*tx.PaymentLinkID, *purchase.WataID) {
+		slog.Error("wata webhook: verified transaction paymentLinkId mismatch",
+			"purchase_id", purchaseID,
+			"transaction_id", payload.TransactionID,
+			"api_payment_link_id", *tx.PaymentLinkID,
+			"expected_payment_link_id", *purchase.WataID,
+		)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if !strings.EqualFold(tx.Currency, purchase.Currency) || tx.Amount+0.005 < purchase.Amount {
+		slog.Error("wata webhook: verified transaction does not cover purchase",
+			"purchase_id", purchaseID,
+			"transaction_id", payload.TransactionID,
+			"api_amount", tx.Amount, "api_currency", tx.Currency,
+			"expected_amount", purchase.Amount, "expected_currency", purchase.Currency,
+		)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	if err := h.processor.ProcessPurchaseById(ctx, purchaseID); err != nil {
 		slog.Error("wata webhook: process purchase failed", "purchase_id", purchaseID, "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
