@@ -2,6 +2,8 @@ package platega
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,19 +16,24 @@ import (
 	"remnawave-tg-shop-bot/internal/database"
 )
 
+type PurchaseStore interface {
+	FindById(ctx context.Context, id int64) (*database.Purchase, error)
+	UpdateFields(ctx context.Context, id int64, updates map[string]interface{}) error
+}
+
 type PurchaseProcessor interface {
 	ProcessPurchaseById(ctx context.Context, purchaseId int64) error
 }
 
 type WebhookHandler struct {
-	purchaseRepo       *database.PurchaseRepository
+	purchaseRepo       PurchaseStore
 	processor          PurchaseProcessor
 	expectedMerchantID string
 	expectedSecret     string
 }
 
 func NewWebhookHandler(
-	purchaseRepo *database.PurchaseRepository,
+	purchaseRepo PurchaseStore,
 	processor PurchaseProcessor,
 	merchantID, secret string,
 ) *WebhookHandler {
@@ -48,8 +55,10 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	merchantID := r.Header.Get("X-MerchantId")
 	secretHeader := r.Header.Get("X-Secret")
-	if merchantID != h.expectedMerchantID || secretHeader != h.expectedSecret {
-		slog.Warn("platega webhook: invalid credentials", "received_merchant_id", merchantID)
+	merchantMatch := constantTimeEqual(merchantID, h.expectedMerchantID)
+	secretMatch := constantTimeEqual(secretHeader, h.expectedSecret)
+	if (merchantMatch & secretMatch) != 1 {
+		slog.Warn("platega webhook: invalid credentials", "merchant_id_match", merchantMatch == 1)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -123,6 +132,12 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+func constantTimeEqual(a, b string) int {
+	aHash := sha256.Sum256([]byte(a))
+	bHash := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(aHash[:], bHash[:])
 }
 
 func parsePurchaseID(payload string) (int64, bool) {

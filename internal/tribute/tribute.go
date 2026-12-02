@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"remnawave-tg-shop-bot/internal/config"
@@ -22,6 +21,7 @@ import (
 type Client struct {
 	paymentService     *payment.PaymentService
 	customerRepository *database.CustomerRepository
+	getAPIKey          func() string
 }
 
 const (
@@ -34,6 +34,7 @@ func NewClient(paymentService *payment.PaymentService, customerRepository *datab
 	return &Client{
 		paymentService:     paymentService,
 		customerRepository: customerRepository,
+		getAPIKey:          config.GetTributeAPIKey,
 	}
 }
 
@@ -55,13 +56,26 @@ func (c *Client) WebHookHandler() http.Handler {
 			return
 		}
 
-		secret := config.GetTributeAPIKey()
+		getSecret := c.getAPIKey
+		if getSecret == nil {
+			getSecret = config.GetTributeAPIKey
+		}
+		secret := getSecret()
+		if secret == "" {
+			slog.Error("tribute webhook: API key not configured")
+			http.Error(w, "tribute not configured", http.StatusServiceUnavailable)
+			return
+		}
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write(body)
 		expected := hex.EncodeToString(mac.Sum(nil))
 
 		if !hmac.Equal([]byte(expected), []byte(signature)) {
-			log.Printf("webhook: bad signature (expected %s)", expected)
+			slog.Warn("tribute webhook: signature mismatch",
+				"remote_addr", r.RemoteAddr,
+				"request_id", r.Header.Get("X-Request-Id"),
+				"body_len", len(body),
+			)
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
