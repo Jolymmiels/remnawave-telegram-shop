@@ -8,11 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- Updated all Go dependencies to their latest releases: `go-telegram/bot` 1.32.0, `jackc/pgx/v5` 5.13.0 and `golang.org/x/text` 0.45.0. With `go-telegram/bot` 1.30+, stopping the bot (SIGINT) waits for running handlers to return before the process exits.
+- Updated all Go dependencies to their latest releases: `go-telegram/bot` 1.32.0, `jackc/pgx/v5` 5.13.0 and `golang.org/x/text` 0.45.0. With `go-telegram/bot` 1.30+, stopping the bot (SIGINT) waits for running handlers to return before the process exits, so `/sync` and invoice creation now run on the handler's context and stop when shutdown starts.
 - Go 1.27 is now required. The Docker builder image is `golang:1.27.5-alpine`.
 
 ### Fixed
-- One payment now extends a subscription exactly once. Duplicate or concurrent deliveries from YooKassa, Platega, WATA, CryptoPay, Tribute and Telegram Stars are settled under a row lock, so a repeated webhook no longer adds the paid period again (#80).
+- A purchase is settled at most once. Settlement holds a row lock on the purchase, so a repeated or concurrent confirmation of the same purchase (YooKassa, Platega and WATA webhooks, the CryptoPay poller, Telegram Stars) no longer adds the paid period again. Tribute is not covered: each `new_subscription` delivery creates a new purchase (#80).
 - `/start ref_<id>` with an unknown referrer shows the start menu again. Database lookups report a missing row as `ErrNotFound` instead of `nil, nil` (#81).
 - Tribute cancel webhooks get a 200 when the Tribute purchase is missing, so Tribute stops retrying them (#81).
 
