@@ -166,7 +166,10 @@ func (h Handler) PaymentCallbackHandler(ctx context.Context, b *bot.Bot, update 
 		price = config.Price(month)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Second*10)
+	// Shutdown waits for running handlers. Cancelling checkout midway can
+	// strand an invoice the provider already created, so finish it within
+	// the deadline.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second*10)
 	defer cancel()
 	customer, err := h.customerRepository.FindByTelegramId(ctx, callback.Chat.ID)
 	if err != nil {

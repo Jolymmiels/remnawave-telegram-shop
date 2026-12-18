@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 )
 
 type CryptoPayApi interface {
@@ -21,7 +22,7 @@ type Client struct {
 
 func NewCryptoPayClient(url string, tokn string) *Client {
 	return &Client{
-		httpClient: &http.Client{},
+		httpClient: &http.Client{Timeout: 30 * time.Second},
 		baseURL:    url,
 		token:      tokn,
 	}

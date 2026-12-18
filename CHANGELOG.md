@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- Updated all Go dependencies to their latest releases: `go-telegram/bot` 1.32.0, `jackc/pgx/v5` 5.13.0 and `golang.org/x/text` 0.45.0. With `go-telegram/bot` 1.30+, stopping the bot (SIGINT) waits for running handlers to return before the process exits, so `/sync` and invoice creation now run on the handler's context and stop when shutdown starts.
+- Updated all Go dependencies to their latest releases: `go-telegram/bot` 1.32.0, `jackc/pgx/v5` 5.13.0 and `golang.org/x/text` 0.45.0. With `go-telegram/bot` 1.30+, stopping the bot (SIGINT) waits for running handlers to return before the process exits. A `/sync` or checkout that has already started is allowed to finish, bounded by 5 minutes and 10 seconds. CryptoPay requests now time out after 30 seconds, so a stalled request can no longer hold shutdown.
 - Go 1.27 is now required. The Docker builder image is `golang:1.27.5-alpine`.
 
 ### Fixed
