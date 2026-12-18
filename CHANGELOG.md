@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Updated all Go dependencies to their latest releases: `go-telegram/bot` 1.32.0, `jackc/pgx/v5` 5.13.0 and `golang.org/x/text` 0.45.0. With `go-telegram/bot` 1.30+, stopping the bot (SIGINT) waits for running handlers to return before the process exits. A `/sync` or checkout that has already started is allowed to finish, bounded by 5 minutes and 10 seconds. CryptoPay requests now time out after 30 seconds, so a stalled request can no longer hold shutdown.
+- Go 1.27 is now required. The Docker builder image is `golang:1.27.5-alpine`.
+
+### Fixed
+- A purchase is settled at most once. Settlement holds a row lock on the purchase, so a repeated or concurrent confirmation of the same purchase (YooKassa, Platega and WATA webhooks, the CryptoPay poller, Telegram Stars) no longer adds the paid period again. Tribute is not covered: each `new_subscription` delivery creates a new purchase (#80).
+- `/start ref_<id>` with an unknown referrer shows the start menu again. Database lookups report a missing row as `ErrNotFound` instead of `nil, nil` (#81).
+- Tribute cancel webhooks get a 200 when the Tribute purchase is missing, so Tribute stops retrying them (#81).
+
+### Security
+- WATA webhooks are re-verified against `GET /transactions/{id}` after the signature check: the transaction id, kind, status, order, payment link, currency and amount must all match before the purchase is credited (#82).
+- The Tribute webhook no longer logs the expected HMAC signature when verification fails (#82).
+- Platega webhook credentials are compared in constant time (#82).
+
 ## [5.3.0] - 2026-10-27
 
 ### Changed
