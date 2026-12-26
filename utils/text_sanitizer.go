@@ -2,6 +2,7 @@ package utils
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -59,6 +60,16 @@ var (
 		regexp.MustCompile(`(?i)жалоб\w*`),
 		regexp.MustCompile(`(?i)абуз\w*`),
 	}
+
+	removalPatterns   = slices.Concat(urlPatterns, obfuscatedDomainPatterns, englishServicePatterns, russianServicePatterns)
+	anyRemovalPattern = func() *regexp.Regexp {
+		expressions := make([]string, len(removalPatterns))
+		for i, re := range removalPatterns {
+			expressions[i] = "(?:" + re.String() + ")"
+		}
+		return regexp.MustCompile(strings.Join(expressions, "|"))
+	}()
+	spaceRegex = regexp.MustCompile(`\s+`)
 
 	normalizedBannedTokens = map[string]bool{
 		"tme":          true,
@@ -128,18 +139,13 @@ func normalizeForDetection(value string) string {
 
 	normalized := norm.NFKD.String(value)
 
-	var preLowerBuilder strings.Builder
+	var builder strings.Builder
+	builder.Grow(len(normalized))
 	for _, r := range normalized {
 		if replacement, ok := preLowerTranslation[r]; ok {
-			preLowerBuilder.WriteRune(replacement)
-		} else {
-			preLowerBuilder.WriteRune(r)
+			r = replacement
 		}
-	}
-	normalized = strings.ToLower(preLowerBuilder.String())
-
-	var builder strings.Builder
-	for _, r := range normalized {
+		r = unicode.ToLower(r)
 		if unicode.In(r, unicode.Mn) {
 			continue
 		}
@@ -153,57 +159,48 @@ func normalizeForDetection(value string) string {
 
 	normalized = strings.ReplaceAll(normalized, "rn", "m")
 
-	obfuscationRegex := regexp.MustCompile(`[\s\.\-/\\•﹒٫＿․·∙‧ꞏ‒–—﹘﹣⁻−]+`)
-	normalized = obfuscationRegex.ReplaceAllString(normalized, "")
-
-	alphanumericRegex := regexp.MustCompile(`[^a-z0-9]+`)
-	normalized = alphanumericRegex.ReplaceAllString(normalized, "")
-
-	return normalized
+	// This also strips the obfuscation separators, which are all non-alphanumeric.
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return -1
+	}, normalized)
 }
 
 func removePatterns(value string) string {
-	updated := value
-	allPatterns := append([]*regexp.Regexp{}, urlPatterns...)
-	allPatterns = append(allPatterns, obfuscatedDomainPatterns...)
-	allPatterns = append(allPatterns, englishServicePatterns...)
-	allPatterns = append(allPatterns, russianServicePatterns...)
-
-	for _, pattern := range allPatterns {
-		updated = pattern.ReplaceAllString(updated, " ")
+	// A single scan can rule out all replacements. On a match, keep the
+	// original order: one replacement may affect a later match.
+	if !anyRemovalPattern.MatchString(value) {
+		return value
 	}
-	return updated
+	for _, pattern := range removalPatterns {
+		if pattern.MatchString(value) {
+			value = pattern.ReplaceAllString(value, " ")
+		}
+	}
+	return value
+}
+
+func isBanned(value string) bool {
+	normalized := normalizeForDetection(value)
+	for token := range normalizedBannedTokens {
+		if strings.Contains(normalized, token) {
+			return true
+		}
+	}
+	return containsDangerousCombination(normalized)
 }
 
 func finalize(value string, originalValue string) *string {
-	spaceRegex := regexp.MustCompile(`\s+`)
-	compacted := spaceRegex.ReplaceAllString(value, " ")
+	compacted := value
+	if spaceRegex.MatchString(value) {
+		compacted = spaceRegex.ReplaceAllString(value, " ")
+	}
 	compacted = strings.Trim(compacted, " \t\r\n-_.,/\\")
 	compacted = strings.TrimSpace(compacted)
 
-	if compacted == "" {
-		return nil
-	}
-
-	normalizedOriginal := normalizeForDetection(originalValue)
-	for token := range normalizedBannedTokens {
-		if strings.Contains(normalizedOriginal, token) {
-			return nil
-		}
-	}
-
-	if containsDangerousCombination(normalizedOriginal) {
-		return nil
-	}
-
-	normalized := normalizeForDetection(compacted)
-	for token := range normalizedBannedTokens {
-		if strings.Contains(normalized, token) {
-			return nil
-		}
-	}
-
-	if containsDangerousCombination(normalized) {
+	if compacted == "" || isBanned(originalValue) || (compacted != originalValue && isBanned(compacted)) {
 		return nil
 	}
 
@@ -261,9 +258,9 @@ func DisplayNameOrFallback(firstName *string, fallback string) string {
 // containsAlphanumeric checks if string contains any letter or digit
 func containsAlphanumeric(s string) bool {
 	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || 
-		   (r >= '0' && r <= '9') || (r >= 'а' && r <= 'я') || 
-		   (r >= 'А' && r <= 'Я') {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || (r >= 'а' && r <= 'я') ||
+			(r >= 'А' && r <= 'Я') {
 			return true
 		}
 	}

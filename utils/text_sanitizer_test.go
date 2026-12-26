@@ -119,6 +119,21 @@ func TestSanitizeDisplayName(t *testing.T) {
 			input:    stringPtr("John @user"),
 			expected: stringPtr("John user"),
 		},
+		{
+			name:     "preserve spelling and compact whitespace after removal",
+			input:    stringPtr("  Renée\t SuPpOrT  Иванова  "),
+			expected: stringPtr("Renée Иванова"),
+		},
+		{
+			name:     "check the cleaned name even when the original was allowed",
+			input:    stringPtr("ReSupportView"),
+			expected: nil,
+		},
+		{
+			name:     "remove service word without dropping the rest of the name",
+			input:    stringPtr("CompanySupportAdmin"),
+			expected: stringPtr("Company Admin"),
+		},
 	}
 
 	for _, tt := range tests {
