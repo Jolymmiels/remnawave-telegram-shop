@@ -9,6 +9,20 @@ permissions:
   contents: read
 
 jobs:
+  build-vet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # Keep the non-race build cache separate from the race job's go.sum key.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+      - run: go build ./...
+      - run: go vet ./...
+
   go:
     runs-on: ubuntu-latest
     services:
@@ -18,11 +32,6 @@ jobs:
           POSTGRES_PASSWORD: postgres
         ports:
           - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 20
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
@@ -30,8 +39,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go build ./...
-      - run: go vet ./...
+          cache-dependency-path: go.sum
+      # Let Postgres initialize during checkout and Go setup, then check the test endpoint.
+      - name: Wait for Postgres
+        timeout-minutes: 1
+        run: until pg_isready -d "$TEST_DATABASE_URL"; do sleep 1; done
       - run: go test -race -count=1 ./...
 
   formal:
